@@ -1,11 +1,18 @@
 const express = require('express');
 const { db, Project, Task } = require('./database/setup');
-
+const bcrypt = require('bcryptjs');
 const app = express();
 const PORT = process.env.PORT || 3000;
+const session = require('express-session');
+const { User } = require('./database/setup');
 
 // Middleware
 app.use(express.json());
+app.use(session({
+    secret: 'secret-key',
+    resave: false,
+    saveUninitialized: false
+}));
 
 // Test database connection
 async function testConnection() {
@@ -22,7 +29,7 @@ testConnection();
 // PROJECT ROUTES
 
 // GET /api/projects - Get all projects
-app.get('/api/projects', async (req, res) => {
+app.get('/api/projects', isAuthenticated, async (req, res) => {
     try {
         const projects = await Project.findAll();
         res.json(projects);
@@ -51,22 +58,78 @@ app.get('/api/projects/:id', async (req, res) => {
 // POST /api/projects - Create new project
 app.post('/api/projects', async (req, res) => {
     try {
-        const { name, description, status, dueDate } = req.body;
-        
+        const { name, description, status, dueDate, userId } = req.body;
+
         const newProject = await Project.create({
             name,
             description,
             status,
-            dueDate
+            dueDate,
+            userId
         });
-        
+
         res.status(201).json(newProject);
     } catch (error) {
-        console.error('Error creating project:', error);
+        console.error('Error creating project:', error); // <-- see real error
         res.status(500).json({ error: 'Failed to create project' });
     }
 });
 
+app.post('/api/register', async (req, res) => {
+    const { username, email, password } = req.body;
+
+    try {
+        const existingUser = await User.findOne({ where: { email } });
+
+        if (existingUser) {
+            return res.status(400).json({ error: 'User already exists' });
+        }
+
+        const hashedPassword = await bcrypt.hash(password, 10);
+
+        const newUser = await User.create({
+            username,
+            email,
+            password: hashedPassword
+        });
+
+        res.json({ message: 'User registered successfully' });
+
+    } catch (error) {
+        res.status(500).json({ error: 'Registration failed' });
+    }
+});
+
+app.post('/api/login', async (req, res) => {
+    const { email, password } = req.body;
+
+    try {
+        const user = await User.findOne({ where: { email } });
+
+        if (!user) {
+            return res.status(401).json({ error: 'Invalid email' });
+        }
+
+        const validPassword = await bcrypt.compare(password, user.password);
+
+        if (!validPassword) {
+            return res.status(401).json({ error: 'Invalid password' });
+        }
+
+        req.session.userId = user.id;
+
+        res.json({ message: 'Login successful' });
+
+    } catch (error) {
+        res.status(500).json({ error: 'Login failed' });
+    }
+});
+
+app.post('/api/logout', (req, res) => {
+    req.session.destroy(() => {
+        res.json({ message: 'Logged out successfully' });
+    });
+});
 // PUT /api/projects/:id - Update existing project
 app.put('/api/projects/:id', async (req, res) => {
     try {
@@ -196,6 +259,13 @@ app.delete('/api/tasks/:id', async (req, res) => {
         res.status(500).json({ error: 'Failed to delete task' });
     }
 });
+
+function isAuthenticated(req, res, next) {
+    if (req.session.userId) {
+        return next();
+    }
+    return res.status(401).json({ error: 'Unauthorized' });
+}
 
 // Start server
 app.listen(PORT, () => {
